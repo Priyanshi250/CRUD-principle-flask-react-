@@ -1,164 +1,227 @@
-import React, { useState, useEffect } from 'react';
-import { Routes, Route } from 'react-router-dom';
+import React, { useState, useEffect, useCallback } from 'react';
+import { Routes, Route, useLocation } from 'react-router-dom';
 import { Container, Alert } from 'react-bootstrap';
-import { getTasks, createTask, updateTask, deleteTask } from './services/taskService';
-import { getTaskComments, addComment, updateComment, deleteComment } from './services/commentService';
+
+// Services
+import {
+  getTasks,
+  createTask,
+  updateTask,
+  deleteTask
+} from './services/taskService';
+
+import {
+  getTaskComments,
+  addComment,
+  updateComment,
+  deleteComment
+} from './services/commentService';
+
+// Components
 import Header from './components/layout/Header';
 import Footer from './components/layout/Footer';
+
+// Pages
 import HomePage from './pages/HomePage';
 import TaskDetailPage from './pages/TaskDetailPage';
 import NotFoundPage from './pages/NotFoundPage';
+
+// Styles
 import './App.css';
 
 function App() {
-  // State management
-  const [tasks, setTasks] = useState([]);
-  const [editingTask, setEditingTask] = useState(null);
-  const [comments, setComments] = useState({});
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
+  // Application state
+  const [state, setState] = useState({
+    tasks: [],
+    comments: {},
+    loading: true,
+    error: null,
+    editingTask: null
+  });
+  
+  const location = useLocation();
 
-  // Fetch tasks on component mount
+  // Load tasks when component mounts
   useEffect(() => {
-    loadTasks();
+    const initializeApp = async () => {
+      try {
+        const taskList = await getTasks();
+        setState(prev => ({
+          ...prev,
+          tasks: taskList,
+          loading: false
+        }));
+      } catch (err) {
+        showError('Failed to load tasks. Please refresh the page.');
+      }
+    };
+
+    initializeApp();
   }, []);
 
-  // Load tasks from the API
-  const loadTasks = async () => {
-    try {
-      setLoading(true);
-      const taskData = await getTasks();
-      setTasks(taskData);
-      setError('');
-    } catch (err) {
-      handleError('Failed to load tasks. Please refresh the page.');
-    } finally {
-      setLoading(false);
-    }
-  };
+  // Handle errors consistently
+  const showError = useCallback((message) => {
+    console.error(message);
+    setState(prev => ({
+      ...prev,
+      error: message,
+      loading: false
+    }));
+    
+    // Clear error after 5 seconds
+    setTimeout(() => {
+      setState(prev => ({ ...prev, error: null }));
+    }, 5000);
+  }, []);
 
-  // Handle task creation and updates
+  // Handle task submission (create/update)
   const handleTaskSubmit = async (taskData) => {
     try {
-      if (editingTask) {
-        await updateExistingTask(taskData);
+      setState(prev => ({ ...prev, loading: true }));
+      
+      if (state.editingTask) {
+        const updatedTask = await updateTask(state.editingTask.id, taskData);
+        setState(prev => ({
+          ...prev,
+          tasks: prev.tasks.map(task => 
+            task.id === state.editingTask.id ? updatedTask : task
+          ),
+          editingTask: null,
+          loading: false
+        }));
       } else {
-        await createNewTask(taskData);
+        const newTask = await createTask(taskData);
+        setState(prev => ({
+          ...prev,
+          tasks: [...prev.tasks, newTask],
+          loading: false
+        }));
       }
     } catch (err) {
-      handleError('Error saving task. Please try again.');
+      showError('Failed to save task. Please try again.');
     }
   };
 
-  // Update an existing task
-  const updateExistingTask = async (taskData) => {
-    const updatedTask = await updateTask(editingTask.id, taskData);
-    setTasks(tasks.map(task => 
-      task.id === editingTask.id ? updatedTask : task
-    ));
-    setEditingTask(null);
-  };
-
-  // Create a new task
-  const createNewTask = async (taskData) => {
-    const newTask = await createTask(taskData);
-    setTasks([...tasks, newTask]);
-  };
-
-  // Delete a task
+  // Handle task deletion
   const handleTaskDelete = async (taskId) => {
-    if (!window.confirm('Are you sure you want to delete this task?')) return;
-    
+    if (!window.confirm('Are you sure you want to delete this task?')) {
+      return;
+    }
+
     try {
+      setState(prev => ({ ...prev, loading: true }));
       await deleteTask(taskId);
-      setTasks(tasks.filter(task => task.id !== taskId));
+      
+      setState(prev => ({
+        ...prev,
+        tasks: prev.tasks.filter(task => task.id !== taskId),
+        loading: false
+      }));
     } catch (err) {
-      handleError('Error deleting task. Please try again.');
+      showError('Failed to delete task. Please try again.');
     }
   };
 
-  // Load comments for a task
-  const loadTaskComments = async (taskId) => {
+  // Load comments for a specific task
+  const loadTaskComments = useCallback(async (taskId) => {
     try {
       const taskComments = await getTaskComments(taskId);
-      setComments({
-        ...comments,
-        [taskId]: taskComments
-      });
+      setState(prev => ({
+        ...prev,
+        comments: {
+          ...prev.comments,
+          [taskId]: taskComments
+        }
+      }));
     } catch (err) {
-      handleError('Failed to load comments.');
+      showError('Failed to load comments for this task.');
     }
-  };
+  }, []);
 
-  // Add a new comment
-  const handleAddComment = async (taskId, content) => {
-    try {
-      const newComment = await addComment(taskId, { content });
-      setComments({
-        ...comments,
-        [taskId]: [...(comments[taskId] || []), newComment]
-      });
-    } catch (err) {
-      handleError('Error adding comment.');
+  // Handle comment operations
+  const handleCommentAction = {
+    // Add a new comment
+    add: async (taskId, content) => {
+      try {
+        const newComment = await addComment(taskId, { content });
+        setState(prev => ({
+          ...prev,
+          comments: {
+            ...prev.comments,
+            [taskId]: [...(prev.comments[taskId] || []), newComment]
+          }
+        }));
+        return true;
+      } catch (err) {
+        showError('Failed to add comment.');
+        return false;
+      }
+    },
+
+    // Update an existing comment
+    update: async (comment) => {
+      try {
+        const updatedComment = await updateComment(comment.id, {
+          content: comment.content
+        });
+
+        setState(prev => ({
+          ...prev,
+          comments: {
+            ...prev.comments,
+            [comment.task_id]: prev.comments[comment.task_id]?.map(c => 
+              c.id === comment.id ? updatedComment : c
+            )
+          }
+        }));
+        return true;
+      } catch (err) {
+        showError('Failed to update comment.');
+        return false;
+      }
+    },
+
+    // Delete a comment
+    delete: async (comment) => {
+      if (!window.confirm('Are you sure you want to delete this comment?')) {
+        return false;
+      }
+
+      try {
+        await deleteComment(comment.id);
+        
+        setState(prev => ({
+          ...prev,
+          comments: {
+            ...prev.comments,
+            [comment.task_id]: prev.comments[comment.task_id]?.filter(
+              c => c.id !== comment.id
+            )
+          }
+        }));
+        return true;
+      } catch (err) {
+        showError('Failed to delete comment.');
+        return false;
+      }
     }
-  };
-
-  // Update a comment
-  const handleUpdateComment = async (comment) => {
-    try {
-      const updatedComment = await updateComment(comment.id, { 
-        content: comment.content 
-      });
-      
-      setComments({
-        ...comments,
-        [comment.task_id]: comments[comment.task_id].map(c => 
-          c.id === comment.id ? updatedComment : c
-        )
-      });
-    } catch (err) {
-      handleError('Error updating comment.');
-    }
-  };
-
-  // Delete a comment
-  const handleDeleteComment = async (comment) => {
-    if (!window.confirm('Delete this comment?')) return;
-    
-    try {
-      await deleteComment(comment.id);
-      setComments({
-        ...comments,
-        [comment.task_id]: comments[comment.task_id]
-          .filter(c => c.id !== comment.id)
-      });
-    } catch (err) {
-      handleError('Error deleting comment.');
-    }
-  };
-
-  // Handle errors consistently
-  const handleError = (message) => {
-    setError(message);
-    console.error(message);
-    // Auto-hide error after 5 seconds
-    setTimeout(() => setError(''), 5000);
   };
 
   return (
-    <div className="app">
+    <div className="app d-flex flex-column min-vh-100">
       <Header />
       
-      <main className="py-4">
+      <main className="flex-grow-1 py-4">
         <Container>
-          {error && (
+          {/* Error Alert */}
+          {state.error && (
             <Alert 
               variant="danger" 
-              onClose={() => setError('')} 
+              onClose={() => setState(prev => ({ ...prev, error: null }))}
               dismissible
               className="mb-4"
             >
-              {error}
+              {state.error}
             </Alert>
           )}
           
@@ -167,14 +230,14 @@ function App() {
               path="/" 
               element={
                 <HomePage 
-                  tasks={tasks} 
-                  loading={loading}
+                  tasks={state.tasks} 
+                  loading={state.loading}
                   onTaskSubmit={handleTaskSubmit}
                   onTaskDelete={handleTaskDelete}
                   onViewComments={loadTaskComments}
-                  comments={comments}
-                  editingTask={editingTask}
-                  setEditingTask={setEditingTask}
+                  comments={state.comments}
+                  editingTask={state.editingTask}
+                  setEditingTask={(task) => setState(prev => ({ ...prev, editingTask: task }))}
                 />
               } 
             />
@@ -183,11 +246,10 @@ function App() {
               path="/tasks/:id" 
               element={
                 <TaskDetailPage 
-                  tasks={tasks}
-                  comments={comments}
-                  onAddComment={handleAddComment}
-                  onUpdateComment={handleUpdateComment}
-                  onDeleteComment={handleDeleteComment}
+                  tasks={state.tasks}
+                  comments={state.comments}
+                  onCommentAction={handleCommentAction}
+                  key={location.pathname} // Force re-render on route change
                 />
               } 
             />
@@ -197,7 +259,7 @@ function App() {
         </Container>
       </main>
       
-      <Footer />
+      <Footer className="mt-auto" />
     </div>
   );
 }
